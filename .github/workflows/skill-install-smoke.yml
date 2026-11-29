@@ -1,0 +1,68 @@
+name: Skill installation smoke test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clean-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Clone anonymously and validate installed package
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d)"
+          dest="$HOME/.agents/skills/ai-frontend-signs"
+          mkdir -p "$(dirname "$dest")"
+          git -c credential.helper= clone --depth 1 https://github.com/GlebKostousov/ai-frontend-signs.git "$dest"
+          # Test the proposed changes on pull requests, not merely the current main.
+          git -C "$dest" -c credential.helper= fetch --depth 1 origin "$GITHUB_SHA"
+          git -C "$dest" checkout --detach FETCH_HEAD
+          test "$(git -C "$dest" rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 - "$dest" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          root = Path(sys.argv[1]).resolve()
+          required = [
+              "README.md", "SKILL.md", "LICENSE",
+              "references/checklist.md", "references/examples.md",
+              "agents/openai.yaml",
+          ]
+          for name in required:
+              p = root / name
+              assert p.is_file() and p.stat().st_size > 0, name
+
+          skill = (root / "SKILL.md").read_text(encoding="utf-8-sig")
+          assert skill.startswith("---\n") and "\n---\n" in skill
+          frontmatter = skill.split("---", 2)[1]
+          assert re.search(r"(?m)^name: ai-frontend-signs\s*$", frontmatter)
+          assert re.search(r"(?m)^description:\s*\S", frontmatter)
+          checklist = (root / "references/checklist.md").read_text(encoding="utf-8-sig")
+          ids = re.findall(r"(?m)^\|\s*(F\d{2})\s*\|", checklist)
+          assert ids == [f"F{i:02d}" for i in range(1, 24)], ids
+          assert "F01–F23" in skill
+          readme = (root / "README.md").read_text(encoding="utf-8-sig")
+          assert "@ma.ibrakhim" in readme and "@white.dmg" in readme
+          assert "MIT License" in (root / "LICENSE").read_text(encoding="utf-8-sig")
+          for name in required:
+              if not name.endswith(".md"):
+                  continue
+              doc = root / name
+              for target in re.findall(r"\]\(([^\s)]+)\)", doc.read_text(encoding="utf-8-sig")):
+                  if target.startswith(("#", "https://", "http://", "mailto:")):
+                      continue
+                  path = (doc.parent / target.split("#", 1)[0]).resolve()
+                  assert path.is_relative_to(root) and path.exists(), (name, target)
+          print("PASS: clean clone, package, relative links, attribution and F01–F23")
+          PY
